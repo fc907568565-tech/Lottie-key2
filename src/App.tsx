@@ -91,6 +91,7 @@ export default function App() {
   // ===== Refs =====
   const processCanvasRef = useRef<HTMLCanvasElement>(null);
   const previewStageRef = useRef<PreviewStageHandle>(null);
+  const sourceFileInputRef = useRef<HTMLInputElement>(null);
 
   // ===== Cleanup object URLs =====
   useEffect(() => {
@@ -536,13 +537,25 @@ export default function App() {
             {/* 预览内容 */}
             {!hasFile ? (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-neutral-500 checker-bg">
-                <div className="w-20 h-20 rounded-full bg-[var(--bg-elev-2)]/70 border border-dashed border-neutral-700 flex items-center justify-center">
+                <button
+                  type="button"
+                  onClick={() => sourceFileInputRef.current?.click()}
+                  className="w-20 h-20 rounded-full bg-[var(--bg-elev-2)]/70 border border-dashed border-neutral-700 flex items-center justify-center transition-all hover:border-[var(--primary)]/70 hover:text-[var(--primary)] hover:bg-[var(--bg-elev-2)] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/40"
+                  title={activeMode === 'video' ? t.selectVideo : t.selectGif}
+                >
                   <Upload size={32} />
-                </div>
+                </button>
                 <div className="text-center">
                   <p className="text-sm text-neutral-400 font-medium">{t.noFile}</p>
                   <p className="text-xs text-neutral-600 mt-1">{t.noFileDesc}</p>
                 </div>
+                <input
+                  ref={sourceFileInputRef}
+                  type="file"
+                  className="hidden"
+                  accept={activeMode === 'video' ? 'video/*' : 'image/gif'}
+                  onChange={handleFileChange}
+                />
               </div>
             ) : (
               <PreviewStage

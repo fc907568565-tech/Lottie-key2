@@ -1,4 +1,4 @@
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Play, Pause, SkipBack, Diamond, ChevronRight, ChevronDown } from 'lucide-react';
 import type { ImageAsset, PropKeyframe, TransformProp } from '../types';
 import type { T } from '../i18n';
@@ -35,8 +35,17 @@ const PROP_ROWS: PropRow[] = [
   { key: 'opacity', props: ['opacity'], label: { zh: '不透明度', en: 'Opacity' } },
 ];
 
+type SelectedKeyframe =
+  | { assetId: string; mode: 'all'; time: number }
+  | { assetId: string; mode: 'prop'; prop: TransformProp; time: number };
+
+const ALL_PROPS: TransformProp[] = ['x', 'y', 'scale', 'rotation', 'opacity'];
+const sameTime = (a: number, b: number) => Math.abs(a - b) < 0.001;
+const hasAnyKeyframe = (track: PropKeyframe[]) => track.length > 0;
+
 export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
   const trackRef = useRef<HTMLDivElement>(null);
+  const assetsRef = useRef<ImageAsset[]>(p.assets);
   const draggingCursorRef = useRef(false);
   const [expandedAssets, setExpandedAssets] = useState<Set<string>>(new Set());
   // 左侧属性区宽度（可拖拽调整）
@@ -47,6 +56,16 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
   // 双击编辑状态
   const [editingVal, setEditingVal] = useState<{ assetId: string; prop: TransformProp } | null>(null);
   const [editInput, setEditInput] = useState('');
+  const [selectedKf, setSelectedKf] = useState<SelectedKeyframe | null>(null);
+
+  useEffect(() => {
+    assetsRef.current = p.assets;
+  }, [p.assets]);
+
+  const commitAssets = (next: ImageAsset[]) => {
+    assetsRef.current = next;
+    p.setAssets(next);
+  };
 
   const toggleExpand = (id: string) => {
     setExpandedAssets((prev) => {
@@ -80,8 +99,52 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
     p.setCurrentTime(Math.max(0, Math.min(p.duration, posToTime(e.clientX))));
   };
 
+  const isKfSelected = (target: SelectedKeyframe) => {
+    if (!selectedKf) return false;
+    if (selectedKf.assetId !== target.assetId || selectedKf.mode !== target.mode || !sameTime(selectedKf.time, target.time)) return false;
+    return target.mode === 'all' || (selectedKf.mode === 'prop' && selectedKf.prop === target.prop);
+  };
+
+  const deleteSelectedKeyframe = () => {
+    if (!selectedKf) return;
+    const next = assetsRef.current.map((a) => {
+      if (a.id !== selectedKf.assetId) return a;
+      if (selectedKf.mode === 'all') {
+        const nextKeyframes = { ...a.keyframes };
+        ALL_PROPS.forEach((prop) => {
+          nextKeyframes[prop] = a.keyframes[prop].filter((kf) => !sameTime(kf.time, selectedKf.time));
+        });
+        return { ...a, keyframes: nextKeyframes };
+      }
+      return {
+        ...a,
+        keyframes: {
+          ...a.keyframes,
+          [selectedKf.prop]: a.keyframes[selectedKf.prop].filter((kf) => !sameTime(kf.time, selectedKf.time)),
+        },
+      };
+    });
+    commitAssets(next);
+    setSelectedKf(null);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tagName = target?.tagName?.toLowerCase();
+      if (tagName === 'input' || tagName === 'textarea' || target?.isContentEditable) return;
+      if ((e.key === 'Backspace' || e.key === 'Delete') && selectedKf) {
+        e.preventDefault();
+        deleteSelectedKeyframe();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedKf]);
+
   const onTrackMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
+    setSelectedKf(null);
     draggingCursorRef.current = true;
     p.setPlaying(false);
     lockSelection(true);
@@ -92,26 +155,75 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
     window.addEventListener('mouseup', onUp);
   };
 
+  const moveTrackKeyframe = (track: PropKeyframe[], fromTime: number, toTime: number) => {
+    const index = track.findIndex((kf) => sameTime(kf.time, fromTime));
+    if (index < 0) return track;
+    const moved = { ...track[index], time: toTime };
+    return track
+      .filter((_, i) => i !== index)
+      .filter((kf) => !sameTime(kf.time, toTime))
+      .concat(moved)
+      .sort((x, y) => x.time - y.time);
+  };
+
   // 关键帧拖拽
   const onKfMouseDown = (e: React.MouseEvent, assetId: string, prop: TransformProp, kfTime: number) => {
     e.preventDefault(); e.stopPropagation();
+    setSelectedKf({ assetId, mode: 'prop', prop, time: kfTime });
+    p.setSelectedAssetId(assetId);
     lockSelection(true);
     let cur = kfTime;
+    let moved = false;
     const onMove = (ev: MouseEvent) => {
       ev.preventDefault();
       const newTime = Math.max(0, Math.min(p.duration, posToTime(ev.clientX)));
-      const next = p.assets.map((a) => {
+      if (Math.abs(newTime - cur) < 0.001) return;
+      moved = true;
+      const next = assetsRef.current.map((a) => {
         if (a.id !== assetId) return a;
-        const track = a.keyframes[prop].map((kf) => Math.abs(kf.time - cur) < 0.001 ? { ...kf, time: newTime } : kf).sort((x, y) => x.time - y.time);
+        const track = moveTrackKeyframe(a.keyframes[prop], cur, newTime);
         return { ...a, keyframes: { ...a.keyframes, [prop]: track } };
       });
-      p.setAssets(next); p.setCurrentTime(newTime); cur = newTime;
+      commitAssets(next); p.setCurrentTime(newTime); setSelectedKf({ assetId, mode: 'prop', prop, time: newTime }); cur = newTime;
     };
-    const onUp = () => { lockSelection(false); window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    const onUp = () => {
+      lockSelection(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (!moved) p.setCurrentTime(kfTime);
+    };
     window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
   };
 
-  // 拖动改值：只修改当前时刻的帧（±0.05s），没有则改 defaultTransform
+  const updatePropValueAtCurrentTime = (assetId: string, prop: TransformProp, value: number) => {
+    const next = assetsRef.current.map((a) => {
+      if (a.id !== assetId) return a;
+      const track = a.keyframes[prop];
+      const exactIdx = track.findIndex((kf) => Math.abs(kf.time - p.currentTime) < 0.05);
+      if (exactIdx >= 0) {
+        return {
+          ...a,
+          keyframes: {
+            ...a.keyframes,
+            [prop]: track.map((kf, i) => i === exactIdx ? { ...kf, value } : kf),
+          },
+        };
+      }
+      if (hasAnyKeyframe(track)) {
+        return {
+          ...a,
+          keyframes: {
+            ...a.keyframes,
+            [prop]: upsertPropKeyframe(track, p.currentTime, value),
+          },
+        };
+      }
+      return { ...a, defaultTransform: { ...a.defaultTransform, [prop]: value } };
+    });
+    commitAssets(next);
+  };
+
+  // 拖动改值：同属性已有关键帧时，在当前时刻自动落帧；还没有关键帧时改默认值
   const onValDragStart = (e: React.MouseEvent, assetId: string, prop: TransformProp, startVal: number) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -120,18 +232,7 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
     const onMove = (ev: MouseEvent) => {
       let newVal = startVal + (ev.clientX - startX) * sensitivity;
       if (prop === 'opacity') newVal = Math.max(0, Math.min(1, newVal));
-      const next = p.assets.map((a) => {
-        if (a.id !== assetId) return a;
-        const track = a.keyframes[prop];
-        // 只修改当前时刻附近的帧
-        const exactIdx = track.findIndex((kf) => Math.abs(kf.time - p.currentTime) < 0.05);
-        if (exactIdx >= 0) {
-          return { ...a, keyframes: { ...a.keyframes, [prop]: track.map((kf, i) => i === exactIdx ? { ...kf, value: newVal } : kf) } };
-        }
-        // 没有当前时刻的帧 → 修改 defaultTransform
-        return { ...a, defaultTransform: { ...a.defaultTransform, [prop]: newVal } };
-      });
-      p.setAssets(next);
+      updatePropValueAtCurrentTime(assetId, prop, newVal);
     };
     const onUp = () => { document.body.style.cursor = ''; document.body.style.userSelect = ''; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
     window.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
@@ -142,22 +243,13 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
     let val = parseFloat(editInput);
     if (isNaN(val)) { setEditingVal(null); return; }
     if (prop === 'opacity') { val = Math.max(0, Math.min(1, val / 100)); }
-    const next = p.assets.map((a) => {
-      if (a.id !== assetId) return a;
-      const track = a.keyframes[prop];
-      const exactIdx = track.findIndex((kf) => Math.abs(kf.time - p.currentTime) < 0.05);
-      if (exactIdx >= 0) {
-        return { ...a, keyframes: { ...a.keyframes, [prop]: track.map((kf, i) => i === exactIdx ? { ...kf, value: val } : kf) } };
-      }
-      return { ...a, defaultTransform: { ...a.defaultTransform, [prop]: val } };
-    });
-    p.setAssets(next);
+    updatePropValueAtCurrentTime(assetId, prop, val);
     setEditingVal(null);
   };
 
   // 单属性关键帧 toggle：有帧删除，无帧添加
   const togglePropKf = (assetId: string, prop: TransformProp, val: number) => {
-    p.setAssets(p.assets.map((a) => {
+    const next = assetsRef.current.map((a) => {
       if (a.id !== assetId) return a;
       const track = a.keyframes[prop];
       const existIdx = track.findIndex((kf) => Math.abs(kf.time - p.currentTime) < 0.01);
@@ -168,32 +260,32 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
       // 没有帧 → 添加
       const kfVal = a.defaultTransform[prop];
       return { ...a, keyframes: { ...a.keyframes, [prop]: upsertPropKeyframe(track, p.currentTime, kfVal) } };
-    }));
+    });
+    commitAssets(next);
   };
 
   // 总轨道行关键帧拖拽（移动该时间点所有属性的关键帧）
   const onAllPropsKfDrag = (e: React.MouseEvent, assetId: string, kfTime: number) => {
     e.preventDefault(); e.stopPropagation();
+    setSelectedKf({ assetId, mode: 'all', time: kfTime });
+    p.setSelectedAssetId(assetId);
     lockSelection(true);
     let cur = kfTime;
     let moved = false;
-    const allProps: TransformProp[] = ['x', 'y', 'scale', 'rotation', 'opacity'];
     const onMove = (ev: MouseEvent) => {
       ev.preventDefault();
       const newTime = Math.max(0, Math.min(p.duration, posToTime(ev.clientX)));
       if (Math.abs(newTime - cur) < 0.001) return;
       moved = true;
-      const next = p.assets.map((a) => {
+      const next = assetsRef.current.map((a) => {
         if (a.id !== assetId) return a;
         const newKfs = { ...a.keyframes };
-        allProps.forEach((prop) => {
-          newKfs[prop] = a.keyframes[prop].map((kf) =>
-            Math.abs(kf.time - cur) < 0.001 ? { ...kf, time: newTime } : kf
-          ).sort((x, y) => x.time - y.time);
+        ALL_PROPS.forEach((prop) => {
+          newKfs[prop] = moveTrackKeyframe(a.keyframes[prop], cur, newTime);
         });
         return { ...a, keyframes: newKfs };
       });
-      p.setAssets(next); p.setCurrentTime(newTime); cur = newTime;
+      commitAssets(next); p.setCurrentTime(newTime); setSelectedKf({ assetId, mode: 'all', time: newTime }); cur = newTime;
     };
     const onUp = () => {
       lockSelection(false);
@@ -388,25 +480,12 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
             {p.assets.map((a) => {
               const sel = a.id === p.selectedAssetId;
               const expanded = expandedAssets.has(a.id);
-              const allTimes = new Set<number>();
-              PROP_ROWS.forEach((row) => row.props.forEach((prop) => a.keyframes[prop].forEach((kf) => allTimes.add(Math.round(kf.time * 1000) / 1000))));
 
               return (
                 <div key={a.id}>
                   <div className={`relative ${ROW_H} border-b border-[var(--border-soft)] ${sel ? 'bg-[var(--primary)]/5' : ''}`}>
                     {cursorPercent >= 0 && cursorPercent <= 100 && <div className="absolute top-0 h-full w-0.5 bg-[var(--primary)]/40 pointer-events-none" style={{ left: `${cursorPercent}%` }} />}
                     {a.visible && <div className="absolute top-1.5 bottom-1.5 left-0 right-0 bg-neutral-800/40 rounded-sm mx-0.5" />}
-                    {Array.from(allTimes).map((kfTime, idx) => {
-                      const left = timeToPercent(kfTime);
-                      if (left < -2 || left > 102) return null;
-                      return (
-                        <div key={idx} className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-10 cursor-ew-resize hover:scale-125 transition-transform"
-                          style={{ left: `${left}%` }}
-                          onMouseDown={(e) => onAllPropsKfDrag(e, a.id, kfTime)}>
-                          <Diamond size={9} className="text-yellow-400 fill-yellow-400/60" />
-                        </div>
-                      );
-                    })}
                   </div>
                   {expanded && PROP_ROWS.map((row) => (
                     <div key={row.key} className={`relative ${ROW_H} border-b border-[var(--border-soft)]/50`}>
@@ -415,13 +494,14 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
                         a.keyframes[prop].map((kf, idx) => {
                           const left = timeToPercent(kf.time);
                           if (left < -2 || left > 102) return null;
+                          const selected = isKfSelected({ assetId: a.id, mode: 'prop', prop, time: kf.time });
                           return (
                             <div key={`${prop}-${idx}`}
-                              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 cursor-ew-resize hover:scale-150 transition-transform z-10"
+                              className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 cursor-ew-resize transition-transform z-10 ${selected ? 'scale-150' : 'hover:scale-150'}`}
                               style={{ left: `${left}%` }}
                               onMouseDown={(e) => onKfMouseDown(e, a.id, prop, kf.time)}
                               title={`${prop} ${fmt(kf.time)}`}>
-                              <Diamond size={10} className="text-yellow-400 fill-yellow-400" />
+                              <Diamond size={10} className={selected ? 'text-white fill-yellow-300 drop-shadow-[0_0_6px_rgba(250,204,21,0.95)]' : 'text-yellow-400 fill-yellow-400'} />
                             </div>
                           );
                         })
