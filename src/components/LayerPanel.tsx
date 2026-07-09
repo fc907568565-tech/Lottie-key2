@@ -14,6 +14,7 @@ interface LayerPanelProps {
   selectedAssetId: string | null;
   setSelectedAssetId: (id: string | null) => void;
   onAssetUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  onOpenLibrary?: () => void;
 }
 
 export const LayerPanel: React.FC<LayerPanelProps> = (p) => {
@@ -34,10 +35,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = (p) => {
             <span className="text-[10px] text-neutral-500 font-mono">{assets.length}</span>
           )}
         </div>
-        <label className="cursor-pointer text-neutral-400 hover:text-[var(--primary)] transition-colors p-1">
+        <button
+          className="cursor-pointer text-neutral-400 hover:text-[var(--primary)] transition-colors p-1"
+          title={lang === 'zh' ? '添加素材' : 'Add asset'}
+          onClick={() => p.onOpenLibrary ? p.onOpenLibrary() : undefined}
+        >
           <Plus size={14} />
-          <input type="file" className="hidden" accept="image/png,image/jpeg,image/webp" multiple onChange={p.onAssetUpload} />
-        </label>
+        </button>
       </div>
 
       {/* Layer list */}

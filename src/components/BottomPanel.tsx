@@ -86,8 +86,21 @@ export const BottomPanel: React.FC<BottomPanelProps> = (p) => {
     p.setPlaying(false);
     lockSelection(true);
     seekFromEvent(e);
-    const onMove = (ev: MouseEvent) => { ev.preventDefault(); if (draggingCursorRef.current) seekFromEvent(ev); };
-    const onUp = () => { draggingCursorRef.current = false; lockSelection(false); window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+    let rafPending = false;
+    let latestEv: MouseEvent | null = null;
+    const onMove = (ev: MouseEvent) => {
+      ev.preventDefault();
+      if (!draggingCursorRef.current) return;
+      latestEv = ev;
+      if (!rafPending) {
+        rafPending = true;
+        requestAnimationFrame(() => {
+          rafPending = false;
+          if (latestEv && draggingCursorRef.current) seekFromEvent(latestEv);
+        });
+      }
+    };
+    const onUp = () => { draggingCursorRef.current = false; lockSelection(false); if (latestEv) seekFromEvent(latestEv); window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
   };

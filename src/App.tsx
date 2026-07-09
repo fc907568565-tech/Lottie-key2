@@ -5,8 +5,8 @@
  */
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
-  Trash2, Eye, FileVideo, Image as ImageIcon,
-  Sparkles, Languages, Upload, FileJson,
+  Trash2, Eye, FileVideo,Image as ImageIcon,
+  Sparkles, Languages, Upload, FileJson, Wand2, Package,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Lottie from 'lottie-react';
@@ -26,6 +26,9 @@ import { PreviewStage, type PreviewStageHandle } from './components/PreviewStage
 import { LayerPanel } from './components/LayerPanel';
 import { BottomPanel } from './components/BottomPanel';
 import { ControlPanel } from './components/ControlPanel';
+import { AIStudio } from './components/AIStudio';
+import { AssetLibrary } from './components/AssetLibrary';
+import type { LibraryAsset } from './utils/assetLibrary';
 
 export default function App() {
   // ===== i18n =====
@@ -87,6 +90,7 @@ export default function App() {
   const [open, setOpen] = useState({
     src: true, chroma: true, canvas: false, optim: true,
   });
+  const [libraryOpen, setLibraryOpen] = useState(false);
 
   // ===== Refs =====
   const processCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -164,6 +168,100 @@ export default function App() {
     });
     // 清空 input 以便重复选择同一文件
     e.target.value = '';
+  };
+
+  // ===== 从素材仓库导入素材到当前模式 =====
+  const onSelectFromLibrary = (libAsset: LibraryAsset) => {
+    setLibraryOpen(false);
+    if (libAsset.type === 'video') {
+      // 视频素材：作为视频模式的素材源
+      // 关键：hasFile 依赖 videoFile，因此必须 setVideoFile(File)；
+      // 优先 fetch 获取 Blob 得到同源 blob:URL（避免画布跨域污染）；
+      // 若跨域 fetch 失败则回退：直接用远端 URL 播放 + 构造占位 File 让 UI 生效。
+      setActiveMode('video');
+      const guessName = () => {
+        try {
+          const u = new URL(libAsset.url);
+          const last = u.pathname.split('/').pop() || '';
+          return /\.(mp4|webm|mov)$/i.test(last)
+            ? last
+            : `library_video_${Date.now()}.mp4`;
+        } catch {
+          return `library_video_${Date.now()}.mp4`;
+        }
+      };
+      (async () => {
+        const name = guessName();
+        // 通用代理：本地/blob/data 直用，其余远端一律走 /remote-asset?u=<encoded>
+        const toProxied = (u: string) => {
+          if (!u) return u;
+          if (u.startsWith('blob:') || u.startsWith('data:')) return u;
+          try {
+            const url = new URL(u, window.location.href);
+            // 同源直接用
+            if (url.origin === window.location.origin) return u;
+            return `/remote-asset?u=${encodeURIComponent(url.href)}`;
+          } catch {
+            return u;
+          }
+        };
+        const fetchUrl = toProxied(libAsset.url);
+        console.log('[Library] 视频源:', { original: libAsset.url, fetchUrl });
+        try {
+          const resp = await fetch(fetchUrl, { mode: 'cors' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const type = blob.type || 'video/mp4';
+          const file = new File([blob], name, { type });
+          if (videoUrl) URL.revokeObjectURL(videoUrl);
+          setVideoFile(file);
+          const objUrl = URL.createObjectURL(blob);
+          setVideoUrl(objUrl);
+          console.log('[Library] 视频载入成功:', { size: blob.size, type, objUrl });
+        } catch (err) {
+          console.warn('[Library] fetch 失败，使用代理 URL 兜底:', err, 'fetchUrl=', fetchUrl);
+          // 兜底：走代理 URL 直接给 <video>，避免 CORS 污染
+          const placeholderFile = new File([new Blob([], { type: 'video/mp4' })], name, { type: 'video/mp4' });
+          if (videoUrl) URL.revokeObjectURL(videoUrl);
+          setVideoFile(placeholderFile);
+          setVideoUrl(fetchUrl);
+        }
+        setStatus('IDLE');
+        setLastLottieData(null);
+        setProgress(0);
+        setCurrentTime(0);
+        setCustomCanvasEnabled(false);
+      })();
+      return;
+    }
+    // 图片素材：加载为叠加素材
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const id = `asset_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      loadedImagesRef.current.set(id, img);
+      setImgVersion((v) => v + 1);
+      const cx = videoDimensions.w ? videoDimensions.w / 2 : 512;
+      const cy = videoDimensions.h ? videoDimensions.h / 2 : 512;
+      const defaultTr = { x: cx, y: cy, scale: 1, rotation: 0, opacity: 1 };
+      const newAsset: ImageAsset = {
+        id,
+        name: `仓库素材_${new Date().toLocaleTimeString()}`,
+        src: libAsset.url,
+        width: img.naturalWidth,
+        height: img.naturalHeight,
+        visible: true,
+        zBelowVideo: false,
+        keyframes: createInitialKeyframes(),
+        defaultTransform: defaultTr,
+      };
+      setAssets((prev) => [...prev, newAsset]);
+      setSelectedAssetId(id);
+    };
+    img.onerror = () => {
+      alert('素材加载失败，可能是图片链接已过期。');
+    };
+    img.src = libAsset.url;
   };
 
   // 清理被删除素材的 image 缓存
@@ -477,14 +575,35 @@ export default function App() {
           >
             <ImageIcon size={14} /> {t.gifMode}
           </button>
+          <button
+            onClick={() => { setActiveMode('ai'); setStatus('IDLE'); }}
+            className={`px-4 py-1.5 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-all ${
+              activeMode === 'ai' ? 'bg-[var(--primary)] text-white shadow-md' : 'text-neutral-400 hover:text-neutral-200'
+            }`}
+          >
+            <Wand2 size={14} /> {lang === 'zh' ? 'AI 生成' : 'AI Gen'}
+          </button>
         </div>
-        <button onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')} className="btn-ghost text-xs">
-          <Languages size={14} />
-          {t.languageBtn}
-        </button>
+        <div className="flex items-center gap-2">
+          <button onClick={() => setLibraryOpen(true)} className="btn-ghost text-xs" title="素材仓库">
+            <Package size={14} />
+            {lang === 'zh' ? '仓库' : 'Library'}
+          </button>
+          <button onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')} className="btn-ghost text-xs">
+            <Languages size={14} />
+            {t.languageBtn}
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 flex flex-col overflow-hidden">
+        {/* AI模式 - 始终挂载，通过display控制显隐以保留状态 */}
+        <div className={`flex-1 flex flex-col overflow-hidden ${activeMode === 'ai' ? '' : 'hidden'}`}>
+          <AIStudio />
+        </div>
+
+        {/* 视频/GIF模式 */}
+        <div className={`flex-1 flex flex-col overflow-hidden ${activeMode !== 'ai' ? '' : 'hidden'}`}>
         {/* 上部：三栏 */}
         <div className="flex-1 flex overflow-hidden">
           {/* 左：图层面板 */}
@@ -493,6 +612,7 @@ export default function App() {
             assets={assets} setAssets={setAssets}
             selectedAssetId={selectedAssetId} setSelectedAssetId={setSelectedAssetId}
             onAssetUpload={onAssetUpload}
+            onOpenLibrary={() => setLibraryOpen(true)}
           />
 
           {/* 中：预览区 */}
@@ -549,7 +669,7 @@ export default function App() {
                 ref={previewStageRef}
                 videoUrl={videoUrl}
                 gifUrl={gifUrl}
-                activeMode={activeMode}
+                activeMode={activeMode === 'ai' ? 'video' : activeMode}
                 chromaKey={chromaKey}
                 assets={assets}
                 setAssets={setAssets}
@@ -614,7 +734,7 @@ export default function App() {
 
           {/* 右：控制面板 */}
           <ControlPanel
-            t={t} lang={lang} setLang={setLang} activeMode={activeMode}
+            t={t} lang={lang} setLang={setLang} activeMode={activeMode === 'ai' ? 'video' : activeMode}
             open={open} setOpen={setOpen}
             hasFile={hasFile} videoFileName={videoFile?.name || gifFile?.name}
             handleFileChange={handleFileChange}
@@ -631,6 +751,7 @@ export default function App() {
             quality={quality} setQuality={setQuality}
             bitrate={bitrate} setBitrate={setBitrate}
             status={status} startExport={startExport} isProcessing={isProcessing}
+            onOpenLibrary={() => setLibraryOpen(true)}
           />
         </div>
 
@@ -653,9 +774,19 @@ export default function App() {
             onAddKeyframe={onAddKeyframe}
           />
         )}
+        </div>
       </main>
 
       <canvas ref={processCanvasRef} className="hidden" />
+      <AssetLibrary
+        open={libraryOpen}
+        onClose={() => setLibraryOpen(false)}
+        onSelectAsset={onSelectFromLibrary}
+        onLocalUpload={onAssetUpload}
+        onSourceUpload={activeMode === 'video' ? handleFileChange : undefined}
+        sourceUploadAccept="video/*"
+        defaultFilter={activeMode === 'video' ? 'video' : undefined}
+      />
     </div>
   );
 }

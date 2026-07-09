@@ -83,6 +83,8 @@ interface ControlPanelProps {
   status: Status;
   startExport: () => void;
   isProcessing: boolean;
+  /** 视频模式下点击"素材源"上传区时先打开素材仓库（仓库面板内自带"上传本地"按钮） */
+  onOpenLibrary?: () => void;
 }
 
 export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
@@ -100,20 +102,36 @@ export const ControlPanel: React.FC<ControlPanelProps> = (p) => {
       <div className="flex-1 overflow-y-auto scroll-area px-5 py-4 space-y-2">
         {/* Source */}
         <Section icon={<Upload size={14} />} title={t.sourceSection} open={open.src} onToggle={() => setOpen('src')} badge={p.hasFile ? '✓' : undefined}>
-          <label className="block cursor-pointer">
-            <div className="panel-sub border-dashed hover:border-[var(--primary)]/50 transition-colors p-4 flex flex-col items-center gap-2 text-center">
-              {p.hasFile ? (<>
-                <CheckCircle2 size={20} className="text-green-400" />
-                <p className="text-xs text-neutral-300 font-medium truncate max-w-full">{p.videoFileName}</p>
-                <p className="text-[10px] text-neutral-500">{t.replaceFile}</p>
-              </>) : (<>
-                <Upload size={20} className="text-neutral-500" />
-                <p className="text-xs text-neutral-300 font-medium">{activeMode === 'video' ? t.selectVideo : t.selectGif}</p>
-                <p className="text-[10px] text-neutral-500">{t.dragHint}</p>
-              </>)}
-            </div>
-            <input type="file" className="hidden" accept={activeMode === 'video' ? 'video/*' : 'image/gif'} onChange={p.handleFileChange} />
-          </label>
+          {activeMode === 'video' && p.onOpenLibrary ? (
+            <button type="button" onClick={() => p.onOpenLibrary?.()} className="block w-full text-left cursor-pointer">
+              <div className="panel-sub border-dashed hover:border-[var(--primary)]/50 transition-colors p-4 flex flex-col items-center gap-2 text-center">
+                {p.hasFile ? (<>
+                  <CheckCircle2 size={20} className="text-green-400" />
+                  <p className="text-xs text-neutral-300 font-medium truncate max-w-full">{p.videoFileName}</p>
+                  <p className="text-[10px] text-neutral-500">{t.replaceFile}</p>
+                </>) : (<>
+                  <Upload size={20} className="text-neutral-500" />
+                  <p className="text-xs text-neutral-300 font-medium">{t.selectVideo}</p>
+                  <p className="text-[10px] text-neutral-500">先从素材仓库选择，或在弹窗中上传本地文件</p>
+                </>)}
+              </div>
+            </button>
+          ) : (
+           <label className="block cursor-pointer">
+              <div className="panel-sub border-dashed hover:border-[var(--primary)]/50 transition-colors p-4 flex flex-col items-center gap-2 text-center">
+                {p.hasFile ? (<>
+                  <CheckCircle2 size={20} className="text-green-400" />
+                  <p className="text-xs text-neutral-300 font-medium truncate max-w-full">{p.videoFileName}</p>
+                  <p className="text-[10px] text-neutral-500">{t.replaceFile}</p>
+                </>) : (<>
+                  <Upload size={20} className="text-neutral-500" />
+                  <p className="text-xs text-neutral-300 font-medium">{activeMode === 'video' ? t.selectVideo : t.selectGif}</p>
+                  <p className="text-[10px] text-neutral-500">{t.dragHint}</p>
+                </>)}
+              </div>
+              <input type="file" className="hidden" accept={activeMode === 'video' ? 'video/*' : 'image/gif'} onChange={p.handleFileChange} />
+            </label>
+          )}
         </Section>
 
         {/* Chroma Key */}

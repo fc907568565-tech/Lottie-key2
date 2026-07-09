@@ -1,7 +1,7 @@
 // ===== Shared Types =====
 
 export type Lang = 'zh' | 'en';
-export type Mode = 'video' | 'gif';
+export type Mode = 'video' | 'gif' | 'ai';
 export type ExportFormat = 'LOTTIE' | 'MP4';
 export type Status = 'IDLE' | 'PROCESSING' | 'DONE';
 

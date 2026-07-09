@@ -60,6 +60,30 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(fu
   // chromaKey 配置变化时强制重算
   useEffect(() => { lastChromaKeyTimeRef.current = -1; chromaCacheRef.current = null; }, [props.chromaKey]);
 
+  // === Seek 节流优化：避免拖拽时 seek 堆积 ===
+  const seekingRef = useRef(false);
+  const pendingSeekRef = useRef<number | null>(null);
+  const lastSeekTimeRef = useRef(0);
+  const SEEK_THROTTLE_MS = 40; // 最小 seek 间隔（ms）
+
+  // 监听 seeked 事件以处理排队的 seek
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const onSeeked = () => {
+      seekingRef.current = false;
+      // 如果有排队的 seek 请求，执行最新的
+      if (pendingSeekRef.current !== null) {
+        const t = pendingSeekRef.current;
+        pendingSeekRef.current = null;
+        seekingRef.current = true;
+        v.currentTime = t;
+      }
+    };
+    v.addEventListener('seeked', onSeeked);
+    return () => v.removeEventListener('seeked', onSeeked);
+  }, [props.videoUrl]);
+
   // 用 ref 保存最新 props，供 RAF 读取（避免 useEffect 重建）
   const propsRef = useRef(props);
   propsRef.current = props;
@@ -67,7 +91,20 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(fu
   useImperativeHandle(ref, () => ({
     videoEl: videoRef.current,
     getCurrentTime: () => videoRef.current?.currentTime ?? 0,
-    setCurrentTime: (t) => { if (videoRef.current) videoRef.current.currentTime = t; },
+    setCurrentTime: (t) => {
+      const v = videoRef.current;
+      if (!v) return;
+      const now = performance.now();
+      // 节流：如果上次 seek 间隔太短，或正在 seeking，排队等候
+      if (seekingRef.current || (now - lastSeekTimeRef.current < SEEK_THROTTLE_MS)) {
+        pendingSeekRef.current = t;
+        return;
+      }
+      seekingRef.current = true;
+      lastSeekTimeRef.current = now;
+      pendingSeekRef.current = null;
+      v.currentTime = t;
+    },
     play: () => videoRef.current?.play(),
     pause: () => videoRef.current?.pause(),
   }));
@@ -119,7 +156,7 @@ export const PreviewStage = forwardRef<PreviewStageHandle, PreviewStageProps>(fu
       const h = canvas.height;
       const p = propsRef.current;
 
-      // 视频模式下，如果视频还没准备好当前帧（seek中），跳过本次绘制保留上一帧
+      // 视频模式下，如果视频正在 seek 且帧未就绪，跳过本次绘制（保留上一帧，不清除画布）
       if (p.activeMode === 'video' && v && v.readyState < 2) return;
 
       const time = v ? v.currentTime : p.currentTime;
